@@ -1,0 +1,1586 @@
+Nas classes do "command" temos as mesmas situações do 'Try ... catch (Exception ex)', me explique o que corresponde e qual a execção que poderia ser utilizada nesse comando em cada um dos casos da classe do "command"
+
+Nas classes do pacote command, o uso de catch (Exception ex) funciona como um capturador genérico (Catch-All) na borda da interface gráfica (Swing).
+
+1. O que corresponde e por que foi usado?
+Função na Camada de Apresentação: Na arquitetura em camadas, os comandos atuam como controladores de eventos de tela (ActionListener). Capturar Exception evita que uma falha não prevista derrube a Event Dispatch Thread (EDT) do Swing ou despeje um stack trace técnico no terminal sem feedback visual ao usuário, convertendo qualquer erro em um JOptionPane.showMessageDialog(...).
+
+Problema de Manter Apenas Exception Genérica: Ao tratar tudo no mesmo bloco catch (Exception ex), o sistema perde a capacidade de distinguir a origem e a gravidade da falha — tratando um erro simples de digitação do usuário (ex.: data mal formatada) da mesma forma que uma queda de conexão com o banco PostgreSQL ou falha de disco.
+
+
+
+Revisão do Sistema de Mensalidade 261129.pdf
+2. Mapeamento das Exceções Específicas por Classe do Pacote command
+Com a criação do pacote exception (RegraNegocioException e RecursoNaoEncontradoException) e os fluxos de JDBC/I/O do sistema, cada grupo de classes Command deve capturar as exceções específicas que realmente ocorrem em suas operações:
+
+Classes 			Exceções Específicas 		Origem / Motivo Técnico
+Command	 			Recomendadas (em ordem 	
+				de especificidade)
+
+
+CadastrarTurmaComando		1. NumberFormatException	• Integer.parseInt(...) em vagas, ano letivo ou ano do filtro.
+
+
+ListarPagamentosMesComando	2. RegraNegocioException	• Código de turma duplicado, vagas ≤0 ou mês inválido.
+
+
+				3. SQLException			• Falha de comunicação ou constraint no PostgreSQL. 
+
+
+CadastrarAlunoComando		1. DateTimeParseException	• LocalDate.parse(...) na data de nascimento ou vencimento.
+
+
+GerarMensalidadesComando	2. RegraNegocioException	• Turma lotada, matrícula duplicada ou competência MM/AAAA inválida.
+
+				3. RecursoNaoEncontradoException  • Turma ou responsável não localizado.
+
+				4. SQLException			• Erro de banco / violação de unicidade (23505). 
+
+
+RegistrarPagamentoComando	1. NumberFormatException	• Integer.parseInt (ID) ou new BigDecimal(...) (valor pago).
+
+				2. DateTimeParseException	• LocalDate.parse(...) na data de pagamento.
+
+				3. RegraNegocioException	• Valor pago menor que o devido ou título já quitado.
+
+				4. RecursoNaoEncontradoException  • ID de mensalidade inexistente no banco.
+
+				5. SQLException			• Erro de atualização no PostgreSQL. 
+
+CadastrarResponsavelComando	1. RegraNegocioException	• CPF inválido, CPF já cadastrado, nome vazio ou e-mail inválido.
+				2. SQLException			• Erro de inserção no PostgreSQL. 
+
+
+BuscarAlunoComando		1. RegraNegocioException	• Termo vazio, transferência para a mesma turma ou turma sem vagas.
+
+
+TransferirAlunoComando		2. RecursoNaoEncontradoException  • Aluno (matrícula) ou turma de destino não encontrados.
+
+
+RemoverAlunoComando		3. SQLException			• Erro de consulta/remoção no PostgreSQL. 
+
+
+
+
+ListarAlunosComando		1. SQLException			• Operações exclusivas de leitura (SELECT) e atualização automática de multas no banco de dados. 
+
+ListarTurmasAlunosComando
+
+ListarMensalidadesComando
+
+ListarInadimplentesComando
+
+ListarMensalidadesVencidasComando
+
+
+RelatorioTerminalComando	1. IOException			• Falha de escrita/permissão em disco ao exportar o .txt (exportarParaTxt).
+				2. SQLException			• Falha ao consultar os dados consolidados no PostgreSQL. 
+
+
+
+
+
+
+
+
+(Nota: Ao utilizar DateTimeParseException, adicione import java.time.format.DateTimeParseException; no topo da classe.)
+
+poderia refazer todas as classes do "command" que foram alteradas
+
+Aqui estão todas as 15 classes concretas do pacote command atualizadas de forma padronizada para o projeto, utilizando:
+
+A fábrica de componentes view.components.ComponentesPadrao (em vez de SwingComponentFactory).
+
+Tratamento tipado e hierárquico de exceções (NumberFormatException, DateTimeParseException, RegraNegocioException, RecursoNaoEncontradoException, SQLException e IOException), com mensagens e ícones adequados no JOptionPane.
+
+Compatibilidade completa com a assinatura de registrarBaixaPagamento(id, dataPagto, forma, valorPago) em RegistrarPagamentoComando e com o fluxo de carregamento sob demanda da InterfaceVisual.
+
+1. CadastrarTurmaComando.java
+Java
+package command;
+
+import dto.TurmaOcupacaoDTO;
+import exception.RegraNegocioException;
+import facade.SistemaEscolarFacade;
+import view.components.ComponentesPadrao;
+
+import javax.swing.*;
+import javax.swing.table.DefaultTableModel;
+import java.awt.*;
+import java.sql.SQLException;
+
+public class CadastrarTurmaComando implements Comando {
+
+    private final SistemaEscolarFacade facade;
+    private JTextField txtCodigo;
+    private JTextField txtSerie;
+    private JComboBox<String> cbTurno;
+    private JTextField txtVagas;
+    private JTextField txtAno;
+    private DefaultTableModel modeloTabela;
+    private JPanel painelPrincipal;
+
+    public CadastrarTurmaComando(SistemaEscolarFacade facade) {
+        this.facade = facade;
+    }
+
+    @Override
+    public JPanel obterPainel() {
+        if (painelPrincipal != null) {
+            atualizarTabela();
+            return painelPrincipal;
+        }
+
+        painelPrincipal = new JPanel(new BorderLayout(10, 10));
+        painelPrincipal.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+
+        JPanel form = new JPanel(new GridBagLayout());
+        form.setBorder(BorderFactory.createTitledBorder("1. CADASTRAR NOVA TURMA"));
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.insets = new Insets(5, 5, 5, 5);
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+
+        txtCodigo = ComponentesPadrao.criarCampoTexto(15);
+        txtSerie = ComponentesPadrao.criarCampoTexto(20);
+        cbTurno = ComponentesPadrao.criarComboBox(new String[]{"Manhã", "Tarde", "Integral", "Noite"});
+        txtVagas = ComponentesPadrao.criarCampoTexto(10);
+        txtAno = ComponentesPadrao.criarCampoTexto(10);
+        txtAno.setText("2026");
+
+        int row = 0;
+        gbc.gridy = row; gbc.gridx = 0; form.add(ComponentesPadrao.criarRotulo("Código da Turma (ex: 1A-2026):"), gbc);
+        gbc.gridx = 1; form.add(txtCodigo, gbc);
+
+        gbc.gridy = ++row; gbc.gridx = 0; form.add(ComponentesPadrao.criarRotulo("Série / Nível:"), gbc);
+        gbc.gridx = 1; form.add(txtSerie, gbc);
+
+        gbc.gridy = ++row; gbc.gridx = 0; form.add(ComponentesPadrao.criarRotulo("Turno:"), gbc);
+        gbc.gridx = 1; form.add(cbTurno, gbc);
+
+        gbc.gridy = ++row; gbc.gridx = 0; form.add(ComponentesPadrao.criarRotulo("Limite de Vagas:"), gbc);
+        gbc.gridx = 1; form.add(txtVagas, gbc);
+
+        gbc.gridy = ++row; gbc.gridx = 0; form.add(ComponentesPadrao.criarRotulo("Ano Letivo:"), gbc);
+        gbc.gridx = 1; form.add(txtAno, gbc);
+
+        JButton btnSalvar = ComponentesPadrao.criarBotaoAcao("Salvar Turma", ComponentesPadrao.COR_SUCESSO);
+        btnSalvar.addActionListener(e -> salvar());
+
+        gbc.gridy = ++row; gbc.gridx = 1;
+        form.add(btnSalvar, gbc);
+
+        String[] colunas = {"Código", "Série", "Turno", "Ano", "Ocupadas", "Limite", "Disponíveis"};
+        modeloTabela = ComponentesPadrao.criarModeloTabelaSomenteLeitura(colunas);
+        JTable tabela = ComponentesPadrao.criarTabelaPadrao(modeloTabela);
+
+        painelPrincipal.add(form, BorderLayout.NORTH);
+        painelPrincipal.add(new JScrollPane(tabela), BorderLayout.CENTER);
+
+        atualizarTabela();
+        return painelPrincipal;
+    }
+
+    private void salvar() {
+        try {
+            int vagas = Integer.parseInt(txtVagas.getText().trim());
+            int ano = Integer.parseInt(txtAno.getText().trim());
+
+            facade.cadastrarTurma(
+                txtCodigo.getText().trim(),
+                txtSerie.getText().trim(),
+                (String) cbTurno.getSelectedItem(),
+                vagas,
+                ano
+            );
+
+            JOptionPane.showMessageDialog(painelPrincipal, "Turma cadastrada com sucesso!", "Sucesso", JOptionPane.INFORMATION_MESSAGE);
+            txtCodigo.setText("");
+            txtSerie.setText("");
+            txtVagas.setText("");
+            atualizarTabela();
+        } catch (NumberFormatException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Vagas e Ano Letivo devem ser números inteiros válidos.", "Erro de Formatação", JOptionPane.WARNING_MESSAGE);
+        } catch (RegraNegocioException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, ex.getMessage(), "Validação de Negócio", JOptionPane.WARNING_MESSAGE);
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao salvar turma no banco de dados:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        } catch (Exception ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro inesperado ao cadastrar turma:\n" + ex.getMessage(), "Erro Crítico", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void atualizarTabela() {
+        modeloTabela.setRowCount(0);
+        try {
+            for (TurmaOcupacaoDTO t : facade.listarTurmasComOcupacao()) {
+                modeloTabela.addRow(new Object[]{
+                    t.codigo(), t.serie(), t.turno(), t.anoLetivo(),
+                    t.matriculados(), t.vagasTotais(), t.vagasDisponiveis()
+                });
+            }
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao listar turmas no PostgreSQL:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    @Override
+    public void executar() {
+        obterPainel();
+    }
+}
+2. CadastrarResponsavelComando.java
+Java
+package command;
+
+import exception.RegraNegocioException;
+import facade.SistemaEscolarFacade;
+import model.Responsavel;
+import view.components.ComponentesPadrao;
+
+import javax.swing.*;
+import javax.swing.table.DefaultTableModel;
+import java.awt.*;
+import java.sql.SQLException;
+
+public class CadastrarResponsavelComando implements Comando {
+
+    private final SistemaEscolarFacade facade;
+    private JTextField txtCpf;
+    private JTextField txtNome;
+    private JTextField txtTelefone;
+    private JTextField txtEmail;
+    private JComboBox<String> cbParentesco;
+    private DefaultTableModel modeloTabela;
+    private JPanel painelPrincipal;
+
+    public CadastrarResponsavelComando(SistemaEscolarFacade facade) {
+        this.facade = facade;
+    }
+
+    @Override
+    public JPanel obterPainel() {
+        if (painelPrincipal != null) {
+            atualizarTabela();
+            return painelPrincipal;
+        }
+
+        painelPrincipal = new JPanel(new BorderLayout(10, 10));
+        painelPrincipal.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+
+        JPanel form = new JPanel(new GridBagLayout());
+        form.setBorder(BorderFactory.createTitledBorder("2. CADASTRAR RESPONSÁVEL FINANCEIRO"));
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.insets = new Insets(5, 5, 5, 5);
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+
+        txtCpf = ComponentesPadrao.criarCampoTexto(15);
+        txtNome = ComponentesPadrao.criarCampoTexto(25);
+        txtTelefone = ComponentesPadrao.criarCampoTexto(15);
+        txtEmail = ComponentesPadrao.criarCampoTexto(25);
+        cbParentesco = ComponentesPadrao.criarComboBox(new String[]{"Pai", "Mãe", "Avô/Avó", "Tio/Tia", "Tutor Legal", "Outro"});
+
+        int row = 0;
+        gbc.gridy = row; gbc.gridx = 0; form.add(ComponentesPadrao.criarRotulo("CPF (11 dígitos ou formatado):"), gbc);
+        gbc.gridx = 1; form.add(txtCpf, gbc);
+
+        gbc.gridy = ++row; gbc.gridx = 0; form.add(ComponentesPadrao.criarRotulo("Nome Completo:"), gbc);
+        gbc.gridx = 1; form.add(txtNome, gbc);
+
+        gbc.gridy = ++row; gbc.gridx = 0; form.add(ComponentesPadrao.criarRotulo("Telefone:"), gbc);
+        gbc.gridx = 1; form.add(txtTelefone, gbc);
+
+        gbc.gridy = ++row; gbc.gridx = 0; form.add(ComponentesPadrao.criarRotulo("E-mail:"), gbc);
+        gbc.gridx = 1; form.add(txtEmail, gbc);
+
+        gbc.gridy = ++row; gbc.gridx = 0; form.add(ComponentesPadrao.criarRotulo("Parentesco:"), gbc);
+        gbc.gridx = 1; form.add(cbParentesco, gbc);
+
+        JButton btnSalvar = ComponentesPadrao.criarBotaoAcao("Salvar Responsável", ComponentesPadrao.COR_SUCESSO);
+        btnSalvar.addActionListener(e -> salvar());
+
+        gbc.gridy = ++row; gbc.gridx = 1;
+        form.add(btnSalvar, gbc);
+
+        String[] colunas = {"ID", "CPF", "Nome", "Telefone", "E-mail", "Parentesco"};
+        modeloTabela = ComponentesPadrao.criarModeloTabelaSomenteLeitura(colunas);
+        JTable tabela = ComponentesPadrao.criarTabelaPadrao(modeloTabela);
+
+        painelPrincipal.add(form, BorderLayout.NORTH);
+        painelPrincipal.add(new JScrollPane(tabela), BorderLayout.CENTER);
+
+        atualizarTabela();
+        return painelPrincipal;
+    }
+
+    private void salvar() {
+        try {
+            facade.cadastrarResponsavel(
+                txtCpf.getText().trim(),
+                txtNome.getText().trim(),
+                txtTelefone.getText().trim(),
+                txtEmail.getText().trim(),
+                (String) cbParentesco.getSelectedItem()
+            );
+
+            JOptionPane.showMessageDialog(painelPrincipal, "Responsável cadastrado com sucesso!", "Sucesso", JOptionPane.INFORMATION_MESSAGE);
+            txtCpf.setText("");
+            txtNome.setText("");
+            txtTelefone.setText("");
+            txtEmail.setText("");
+            atualizarTabela();
+        } catch (RegraNegocioException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, ex.getMessage(), "Validação de Negócio", JOptionPane.WARNING_MESSAGE);
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao salvar responsável no banco de dados:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        } catch (Exception ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro inesperado ao cadastrar responsável:\n" + ex.getMessage(), "Erro Crítico", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void atualizarTabela() {
+        modeloTabela.setRowCount(0);
+        try {
+            for (Responsavel r : facade.listarResponsaveis()) {
+                modeloTabela.addRow(new Object[]{
+                    r.getId(), r.getCpf(), r.getNome(), r.getTelefone(), r.getEmail(), r.getParentesco()
+                });
+            }
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao carregar responsáveis:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    @Override
+    public void executar() {
+        obterPainel();
+    }
+}
+3. CadastrarAlunoComando.java
+Java
+package command;
+
+import dto.AlunoResumoDTO;
+import exception.RecursoNaoEncontradoException;
+import exception.RegraNegocioException;
+import facade.SistemaEscolarFacade;
+import model.Aluno;
+import model.CursoExtracurricular;
+import model.Responsavel;
+import model.Turma;
+import view.components.ComponentesPadrao;
+
+import javax.swing.*;
+import javax.swing.table.DefaultTableModel;
+import java.awt.*;
+import java.sql.SQLException;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+
+public class CadastrarAlunoComando implements Comando {
+
+    private final SistemaEscolarFacade facade;
+    private JTextField txtMatricula;
+    private JTextField txtNome;
+    private JTextField txtDataNasc;
+    private JComboBox<Turma> cbTurma;
+    private JComboBox<Responsavel> cbResponsavel;
+    private JComboBox<CursoExtracurricular> cbCurso;
+    private DefaultTableModel modeloTabela;
+    private JPanel painelPrincipal;
+
+    private static final DateTimeFormatter FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+
+    public CadastrarAlunoComando(SistemaEscolarFacade facade) {
+        this.facade = facade;
+    }
+
+    @Override
+    public JPanel obterPainel() {
+        if (painelPrincipal != null) {
+            atualizarDados();
+            return painelPrincipal;
+        }
+
+        painelPrincipal = new JPanel(new BorderLayout(10, 10));
+        painelPrincipal.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+
+        JPanel form = new JPanel(new GridBagLayout());
+        form.setBorder(BorderFactory.createTitledBorder("3. CADASTRAR E MATRICULAR ALUNO"));
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.insets = new Insets(5, 5, 5, 5);
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+
+        txtMatricula = ComponentesPadrao.criarCampoTexto(15);
+        txtMatricula.setToolTipText("Deixe em branco para gerar matrícula automática (Ex: 20260001)");
+        txtNome = ComponentesPadrao.criarCampoTexto(25);
+        txtDataNasc = ComponentesPadrao.criarCampoTexto(12);
+        txtDataNasc.setText("15/05/2015");
+
+        cbTurma = new JComboBox<>();
+        cbResponsavel = new JComboBox<>();
+        cbCurso = ComponentesPadrao.criarComboBox(CursoExtracurricular.values());
+
+        int row = 0;
+        gbc.gridy = row; gbc.gridx = 0; form.add(ComponentesPadrao.criarRotulo("Matrícula (Opcional - Auto):"), gbc);
+        gbc.gridx = 1; form.add(txtMatricula, gbc);
+
+        gbc.gridy = ++row; gbc.gridx = 0; form.add(ComponentesPadrao.criarRotulo("Nome do Aluno:"), gbc);
+        gbc.gridx = 1; form.add(txtNome, gbc);
+
+        gbc.gridy = ++row; gbc.gridx = 0; form.add(ComponentesPadrao.criarRotulo("Data Nascimento (DD/MM/AAAA):"), gbc);
+        gbc.gridx = 1; form.add(txtDataNasc, gbc);
+
+        gbc.gridy = ++row; gbc.gridx = 0; form.add(ComponentesPadrao.criarRotulo("Turma:"), gbc);
+        gbc.gridx = 1; form.add(cbTurma, gbc);
+
+        gbc.gridy = ++row; gbc.gridx = 0; form.add(ComponentesPadrao.criarRotulo("Responsável Financeiro:"), gbc);
+        gbc.gridx = 1; form.add(cbResponsavel, gbc);
+
+        gbc.gridy = ++row; gbc.gridx = 0; form.add(ComponentesPadrao.criarRotulo("Curso Extracurricular:"), gbc);
+        gbc.gridx = 1; form.add(cbCurso, gbc);
+
+        JButton btnSalvar = ComponentesPadrao.criarBotaoAcao("Matricular Aluno", ComponentesPadrao.COR_SUCESSO);
+        btnSalvar.addActionListener(e -> salvar());
+
+        gbc.gridy = ++row; gbc.gridx = 1;
+        form.add(btnSalvar, gbc);
+
+        String[] colunas = {"Matrícula", "Nome", "Nascimento", "Turma", "Responsável", "Curso Extra", "Mensalidade"};
+        modeloTabela = ComponentesPadrao.criarModeloTabelaSomenteLeitura(colunas);
+        JTable tabela = ComponentesPadrao.criarTabelaPadrao(modeloTabela);
+
+        painelPrincipal.add(form, BorderLayout.NORTH);
+        painelPrincipal.add(new JScrollPane(tabela), BorderLayout.CENTER);
+
+        atualizarDados();
+        return painelPrincipal;
+    }
+
+    private void salvar() {
+        try {
+            Turma turma = (Turma) cbTurma.getSelectedItem();
+            if (turma == null) {
+                throw new RegraNegocioException("Cadastre e selecione uma turma antes de matricular o aluno.");
+            }
+            Responsavel resp = (Responsavel) cbResponsavel.getSelectedItem();
+            LocalDate nasc = LocalDate.parse(txtDataNasc.getText().trim(), FORMATTER);
+
+            Aluno salvo = facade.cadastrarAluno(
+                txtMatricula.getText().trim(),
+                txtNome.getText().trim(),
+                nasc,
+                turma.getCodigo(),
+                resp != null ? resp.getId() : null,
+                (CursoExtracurricular) cbCurso.getSelectedItem()
+            );
+
+            JOptionPane.showMessageDialog(painelPrincipal, "Aluno matriculado com sucesso! Matrícula: " + salvo.getMatricula(), "Sucesso", JOptionPane.INFORMATION_MESSAGE);
+            txtMatricula.setText("");
+            txtNome.setText("");
+            atualizarDados();
+        } catch (DateTimeParseException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Data de nascimento inválida. Utilize o formato DD/MM/AAAA.", "Erro de Formatação", JOptionPane.WARNING_MESSAGE);
+        } catch (RegraNegocioException | RecursoNaoEncontradoException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, ex.getMessage(), "Validação de Negócio", JOptionPane.WARNING_MESSAGE);
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao matricular aluno no banco de dados:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        } catch (Exception ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro inesperado ao cadastrar aluno:\n" + ex.getMessage(), "Erro Crítico", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void atualizarDados() {
+        try {
+            cbTurma.removeAllItems();
+            for (Turma t : facade.listarTodasTurmas()) {
+                cbTurma.addItem(t);
+            }
+
+            cbResponsavel.removeAllItems();
+            for (Responsavel r : facade.listarResponsaveis()) {
+                cbResponsavel.addItem(r);
+            }
+
+            modeloTabela.setRowCount(0);
+            for (AlunoResumoDTO a : facade.listarAlunosResumo()) {
+                modeloTabela.addRow(new Object[]{
+                    a.matricula(),
+                    a.nome(),
+                    a.dataNascimento() != null ? a.dataNascimento().format(FORMATTER) : "-",
+                    a.turmaDescricao(),
+                    a.nomeResponsavel(),
+                    a.cursoExtracurricular(),
+                    String.format("R$ %.2f", a.valorMensalidadePrevista())
+                });
+            }
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao carregar dados de matrícula:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    @Override
+    public void executar() {
+        obterPainel();
+    }
+}
+4. ListarAlunosComando.java
+Java
+package command;
+
+import dto.AlunoResumoDTO;
+import facade.SistemaEscolarFacade;
+import view.components.ComponentesPadrao;
+
+import javax.swing.*;
+import javax.swing.table.DefaultTableModel;
+import java.awt.*;
+import java.sql.SQLException;
+import java.time.format.DateTimeFormatter;
+
+public class ListarAlunosComando implements Comando {
+
+    private final SistemaEscolarFacade facade;
+    private DefaultTableModel modeloTabela;
+    private JPanel painelPrincipal;
+
+    public ListarAlunosComando(SistemaEscolarFacade facade) {
+        this.facade = facade;
+    }
+
+    @Override
+    public JPanel obterPainel() {
+        if (painelPrincipal != null) {
+            carregar();
+            return painelPrincipal;
+        }
+
+        painelPrincipal = new JPanel(new BorderLayout(10, 10));
+        painelPrincipal.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+        painelPrincipal.add(ComponentesPadrao.criarTitulo("4. RELAÇÃO GERAL DE ALUNOS MATRICULADOS"), BorderLayout.NORTH);
+
+        String[] colunas = {"Matrícula", "Nome Completo", "Data Nasc.", "Turma", "Responsável", "Curso Extra", "Mensalidade"};
+        modeloTabela = ComponentesPadrao.criarModeloTabelaSomenteLeitura(colunas);
+        JTable tabela = ComponentesPadrao.criarTabelaPadrao(modeloTabela);
+
+        painelPrincipal.add(new JScrollPane(tabela), BorderLayout.CENTER);
+        carregar();
+        return painelPrincipal;
+    }
+
+    private void carregar() {
+        modeloTabela.setRowCount(0);
+        DateTimeFormatter fmt = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+        try {
+            for (AlunoResumoDTO a : facade.listarAlunosResumo()) {
+                modeloTabela.addRow(new Object[]{
+                    a.matricula(),
+                    a.nome(),
+                    a.dataNascimento() != null ? a.dataNascimento().format(fmt) : "-",
+                    a.turmaDescricao(),
+                    a.nomeResponsavel(),
+                    a.cursoExtracurricular(),
+                    String.format("R$ %.2f", a.valorMensalidadePrevista())
+                });
+            }
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao listar alunos no PostgreSQL:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    @Override
+    public void executar() {
+        obterPainel();
+    }
+}
+5. ListarTurmasAlunosComando.java
+Java
+package command;
+
+import dto.AlunoResumoDTO;
+import dto.TurmaOcupacaoDTO;
+import facade.SistemaEscolarFacade;
+import view.components.ComponentesPadrao;
+
+import javax.swing.*;
+import javax.swing.table.DefaultTableModel;
+import java.awt.*;
+import java.sql.SQLException;
+import java.util.List;
+
+public class ListarTurmasAlunosComando implements Comando {
+
+    private final SistemaEscolarFacade facade;
+    private DefaultTableModel modeloTurmas;
+    private DefaultTableModel modeloAlunos;
+    private JTable tabelaTurmas;
+    private JPanel painelPrincipal;
+
+    public ListarTurmasAlunosComando(SistemaEscolarFacade facade) {
+        this.facade = facade;
+    }
+
+    @Override
+    public JPanel obterPainel() {
+        if (painelPrincipal != null) {
+            carregarTurmas();
+            return painelPrincipal;
+        }
+
+        painelPrincipal = new JPanel(new BorderLayout(10, 10));
+        painelPrincipal.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+        painelPrincipal.add(ComponentesPadrao.criarTitulo("5. OCUPAÇÃO DE TURMAS E ALUNOS VINCULADOS"), BorderLayout.NORTH);
+
+        String[] colTurmas = {"Código", "Série", "Turno", "Ano", "Matriculados", "Vagas Totais", "Disponíveis"};
+        modeloTurmas = ComponentesPadrao.criarModeloTabelaSomenteLeitura(colTurmas);
+        tabelaTurmas = ComponentesPadrao.criarTabelaPadrao(modeloTurmas);
+
+        String[] colAlunos = {"Matrícula", "Nome do Aluno", "Responsável Financeiro", "Curso Extra", "Mensalidade Prevista"};
+        modeloAlunos = ComponentesPadrao.criarModeloTabelaSomenteLeitura(colAlunos);
+        JTable tabelaAlunos = ComponentesPadrao.criarTabelaPadrao(modeloAlunos);
+
+        tabelaTurmas.getSelectionModel().addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting()) {
+                int row = tabelaTurmas.getSelectedRow();
+                if (row >= 0) {
+                    String codigo = (String) tabelaTurmas.getValueAt(row, 0);
+                    carregarAlunosDaTurma(codigo);
+                }
+            }
+        });
+
+        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, new JScrollPane(tabelaTurmas), new JScrollPane(tabelaAlunos));
+        split.setDividerLocation(240);
+
+        painelPrincipal.add(split, BorderLayout.CENTER);
+        carregarTurmas();
+        return painelPrincipal;
+    }
+
+    private void carregarTurmas() {
+        modeloTurmas.setRowCount(0);
+        modeloAlunos.setRowCount(0);
+        try {
+            List<TurmaOcupacaoDTO> turmas = facade.listarTurmasComOcupacao();
+            for (TurmaOcupacaoDTO t : turmas) {
+                modeloTurmas.addRow(new Object[]{
+                    t.codigo(), t.serie(), t.turno(), t.anoLetivo(),
+                    t.matriculados(), t.vagasTotais(), t.vagasDisponiveis()
+                });
+            }
+            if (!turmas.isEmpty()) {
+                tabelaTurmas.setRowSelectionInterval(0, 0);
+            }
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao consultar turmas:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void carregarAlunosDaTurma(String codigoTurma) {
+        modeloAlunos.setRowCount(0);
+        try {
+            for (AlunoResumoDTO a : facade.listarAlunosPorTurma(codigoTurma)) {
+                modeloAlunos.addRow(new Object[]{
+                    a.matricula(), a.nome(), a.nomeResponsavel(),
+                    a.cursoExtracurricular(), String.format("R$ %.2f", a.valorMensalidadePrevista())
+                });
+            }
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao carregar alunos da turma:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    @Override
+    public void executar() {
+        obterPainel();
+    }
+}
+6. BuscarAlunoComando.java
+Java
+package command;
+
+import dto.AlunoResumoDTO;
+import exception.RegraNegocioException;
+import facade.SistemaEscolarFacade;
+import view.components.ComponentesPadrao;
+
+import javax.swing.*;
+import javax.swing.table.DefaultTableModel;
+import java.awt.*;
+import java.sql.SQLException;
+import java.util.List;
+
+public class BuscarAlunoComando implements Comando {
+
+    private final SistemaEscolarFacade facade;
+    private JTextField txtBusca;
+    private DefaultTableModel modeloTabela;
+    private JPanel painelPrincipal;
+
+    public BuscarAlunoComando(SistemaEscolarFacade facade) {
+        this.facade = facade;
+    }
+
+    @Override
+    public JPanel obterPainel() {
+        if (painelPrincipal != null) {
+            return painelPrincipal;
+        }
+
+        painelPrincipal = new JPanel(new BorderLayout(10, 10));
+        painelPrincipal.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+
+        JPanel topo = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 10));
+        topo.setBorder(BorderFactory.createTitledBorder("6. BUSCAR ALUNO POR MATRÍCULA OU NOME"));
+
+        txtBusca = ComponentesPadrao.criarCampoTexto(25);
+        JButton btnBuscar = ComponentesPadrao.criarBotaoAcao("Pesquisar", ComponentesPadrao.COR_PRIMARIA);
+        btnBuscar.addActionListener(e -> buscar());
+
+        topo.add(ComponentesPadrao.criarRotulo("Matrícula ou Nome:"));
+        topo.add(txtBusca);
+        topo.add(btnBuscar);
+
+        String[] colunas = {"Matrícula", "Nome", "Turma", "Responsável", "Curso Extra", "Mensalidade"};
+        modeloTabela = ComponentesPadrao.criarModeloTabelaSomenteLeitura(colunas);
+        JTable tabela = ComponentesPadrao.criarTabelaPadrao(modeloTabela);
+
+        painelPrincipal.add(topo, BorderLayout.NORTH);
+        painelPrincipal.add(new JScrollPane(tabela), BorderLayout.CENTER);
+        return painelPrincipal;
+    }
+
+    private void buscar() {
+        modeloTabela.setRowCount(0);
+        try {
+            List<AlunoResumoDTO> encontrados = facade.buscarAlunos(txtBusca.getText());
+            for (AlunoResumoDTO a : encontrados) {
+                modeloTabela.addRow(new Object[]{
+                    a.matricula(), a.nome(), a.turmaDescricao(),
+                    a.nomeResponsavel(), a.cursoExtracurricular(),
+                    String.format("R$ %.2f", a.valorMensalidadePrevista())
+                });
+            }
+            if (encontrados.isEmpty()) {
+                JOptionPane.showMessageDialog(painelPrincipal, "Nenhum aluno encontrado para o termo informado.", "Busca", JOptionPane.INFORMATION_MESSAGE);
+            }
+        } catch (RegraNegocioException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, ex.getMessage(), "Validação de Negócio", JOptionPane.WARNING_MESSAGE);
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao pesquisar aluno no banco de dados:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    @Override
+    public void executar() {
+        obterPainel();
+    }
+}
+7. TransferirAlunoComando.java
+Java
+package command;
+
+import dto.AlunoResumoDTO;
+import exception.RecursoNaoEncontradoException;
+import exception.RegraNegocioException;
+import facade.SistemaEscolarFacade;
+import model.Turma;
+import view.components.ComponentesPadrao;
+
+import javax.swing.*;
+import java.awt.*;
+import java.sql.SQLException;
+
+public class TransferirAlunoComando implements Comando {
+
+    private final SistemaEscolarFacade facade;
+    private JComboBox<AlunoResumoDTO> cbAlunos;
+    private JComboBox<Turma> cbTurmaDestino;
+    private JPanel painelPrincipal;
+
+    public TransferirAlunoComando(SistemaEscolarFacade facade) {
+        this.facade = facade;
+    }
+
+    @Override
+    public JPanel obterPainel() {
+        if (painelPrincipal != null) {
+            carregarCombos();
+            return painelPrincipal;
+        }
+
+        painelPrincipal = new JPanel(new BorderLayout(10, 10));
+        painelPrincipal.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+
+        JPanel form = new JPanel(new GridBagLayout());
+        form.setBorder(BorderFactory.createTitledBorder("7. TRANSFERIR ALUNO DE TURMA (VERIFICAÇÃO DE VAGAS)"));
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.insets = new Insets(8, 8, 8, 8);
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+
+        cbAlunos = new JComboBox<>();
+        cbTurmaDestino = new JComboBox<>();
+
+        gbc.gridy = 0; gbc.gridx = 0; form.add(ComponentesPadrao.criarRotulo("Selecione o Aluno:"), gbc);
+        gbc.gridx = 1; form.add(cbAlunos, gbc);
+
+        gbc.gridy = 1; gbc.gridx = 0; form.add(ComponentesPadrao.criarRotulo("Turma de Destino:"), gbc);
+        gbc.gridx = 1; form.add(cbTurmaDestino, gbc);
+
+        JButton btnTransferir = ComponentesPadrao.criarBotaoAcao("Confirmar Transferência", ComponentesPadrao.COR_PRIMARIA);
+        btnTransferir.addActionListener(e -> transferir());
+
+        gbc.gridy = 2; gbc.gridx = 1;
+        form.add(btnTransferir, gbc);
+
+        painelPrincipal.add(form, BorderLayout.NORTH);
+        carregarCombos();
+        return painelPrincipal;
+    }
+
+    private void carregarCombos() {
+        try {
+            cbAlunos.removeAllItems();
+            for (AlunoResumoDTO a : facade.listarAlunosResumo()) {
+                cbAlunos.addItem(a);
+            }
+            cbTurmaDestino.removeAllItems();
+            for (Turma t : facade.listarTodasTurmas()) {
+                cbTurmaDestino.addItem(t);
+            }
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao carregar alunos/turmas:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void transferir() {
+        try {
+            AlunoResumoDTO aluno = (AlunoResumoDTO) cbAlunos.getSelectedItem();
+            Turma destino = (Turma) cbTurmaDestino.getSelectedItem();
+            if (aluno == null || destino == null) {
+                throw new RegraNegocioException("Selecione o aluno e a turma de destino.");
+            }
+            facade.transferirAluno(aluno.matricula(), destino.getCodigo());
+            JOptionPane.showMessageDialog(painelPrincipal, "Aluno transferido com sucesso!", "Sucesso", JOptionPane.INFORMATION_MESSAGE);
+            carregarCombos();
+        } catch (RegraNegocioException | RecursoNaoEncontradoException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, ex.getMessage(), "Validação de Negócio", JOptionPane.WARNING_MESSAGE);
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao transferir aluno no PostgreSQL:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    @Override
+    public void executar() {
+        obterPainel();
+    }
+}
+8. RemoverAlunoComando.java
+Java
+package command;
+
+import dto.AlunoResumoDTO;
+import exception.RecursoNaoEncontradoException;
+import exception.RegraNegocioException;
+import facade.SistemaEscolarFacade;
+import view.components.ComponentesPadrao;
+
+import javax.swing.*;
+import java.awt.*;
+import java.sql.SQLException;
+
+public class RemoverAlunoComando implements Comando {
+
+    private final SistemaEscolarFacade facade;
+    private JComboBox<AlunoResumoDTO> cbAlunos;
+    private JPanel painelPrincipal;
+
+    public RemoverAlunoComando(SistemaEscolarFacade facade) {
+        this.facade = facade;
+    }
+
+    @Override
+    public JPanel obterPainel() {
+        if (painelPrincipal != null) {
+            carregarAlunos();
+            return painelPrincipal;
+        }
+
+        painelPrincipal = new JPanel(new BorderLayout(10, 10));
+        painelPrincipal.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+
+        JPanel form = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 15));
+        form.setBorder(BorderFactory.createTitledBorder("8. REMOVER ALUNO DO SISTEMA (COMPOSIÇÃO EM CASCATA)"));
+
+        cbAlunos = new JComboBox<>();
+        JButton btnRemover = ComponentesPadrao.criarBotaoAcao("Excluir Aluno", ComponentesPadrao.COR_PERIGO);
+        btnRemover.addActionListener(e -> remover());
+
+        form.add(ComponentesPadrao.criarRotulo("Aluno:"));
+        form.add(cbAlunos);
+        form.add(btnRemover);
+
+        painelPrincipal.add(form, BorderLayout.NORTH);
+        carregarAlunos();
+        return painelPrincipal;
+    }
+
+    private void carregarAlunos() {
+        try {
+            cbAlunos.removeAllItems();
+            for (AlunoResumoDTO a : facade.listarAlunosResumo()) {
+                cbAlunos.addItem(a);
+            }
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao carregar alunos:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void remover() {
+        AlunoResumoDTO selecionado = (AlunoResumoDTO) cbAlunos.getSelectedItem();
+        if (selecionado == null) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Nenhum aluno selecionado para exclusão.", "Aviso", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        int conf = JOptionPane.showConfirmDialog(
+            painelPrincipal,
+            "Confirma a exclusão definitiva de " + selecionado.nome() + " (" + selecionado.matricula() + ")?\nTodas as suas mensalidades vinculadas também serão removidas.",
+            "Confirmar Exclusão",
+            JOptionPane.YES_NO_OPTION,
+            JOptionPane.WARNING_MESSAGE
+        );
+
+        if (conf == JOptionPane.YES_OPTION) {
+            try {
+                facade.removerAluno(selecionado.matricula());
+                JOptionPane.showMessageDialog(painelPrincipal, "Aluno removido e vaga liberada na turma!", "Sucesso", JOptionPane.INFORMATION_MESSAGE);
+                carregarAlunos();
+            } catch (RegraNegocioException | RecursoNaoEncontradoException ex) {
+                JOptionPane.showMessageDialog(painelPrincipal, ex.getMessage(), "Validação de Negócio", JOptionPane.WARNING_MESSAGE);
+            } catch (SQLException ex) {
+                JOptionPane.showMessageDialog(painelPrincipal, "Erro ao remover aluno no PostgreSQL:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+            }
+        }
+    }
+
+    @Override
+    public void executar() {
+        obterPainel();
+    }
+}
+9. GerarMensalidadesComando.java
+Java
+package command;
+
+import exception.RegraNegocioException;
+import facade.SistemaEscolarFacade;
+import view.components.ComponentesPadrao;
+
+import javax.swing.*;
+import java.awt.*;
+import java.sql.SQLException;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+
+public class GerarMensalidadesComando implements Comando {
+
+    private final SistemaEscolarFacade facade;
+    private JTextField txtMesRef;
+    private JTextField txtVencimento;
+    private JTextArea txtLog;
+    private JPanel painelPrincipal;
+
+    public GerarMensalidadesComando(SistemaEscolarFacade facade) {
+        this.facade = facade;
+    }
+
+    @Override
+    public JPanel obterPainel() {
+        if (painelPrincipal != null) {
+            return painelPrincipal;
+        }
+
+        painelPrincipal = new JPanel(new BorderLayout(10, 10));
+        painelPrincipal.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+
+        JPanel form = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 15));
+        form.setBorder(BorderFactory.createTitledBorder("9. GERAR MENSALIDADES EM LOTE PARA ALUNOS ATIVOS"));
+
+        txtMesRef = ComponentesPadrao.criarCampoTexto(10);
+        txtMesRef.setText(String.format("%02d/%d", LocalDate.now().getMonthValue(), LocalDate.now().getYear()));
+
+        txtVencimento = ComponentesPadrao.criarCampoTexto(12);
+        txtVencimento.setText("10/" + txtMesRef.getText());
+
+        JButton btnGerar = ComponentesPadrao.criarBotaoAcao("Gerar Mensalidades do Mês", ComponentesPadrao.COR_SUCESSO);
+        btnGerar.addActionListener(e -> gerar());
+
+        form.add(ComponentesPadrao.criarRotulo("Mês Referência (MM/AAAA):"));
+        form.add(txtMesRef);
+        form.add(ComponentesPadrao.criarRotulo("Data Vencimento (DD/MM/AAAA):"));
+        form.add(txtVencimento);
+        form.add(btnGerar);
+
+        txtLog = new JTextArea(12, 50);
+        txtLog.setEditable(false);
+        txtLog.setFont(new Font("Monospaced", Font.PLAIN, 13));
+
+        painelPrincipal.add(form, BorderLayout.NORTH);
+        painelPrincipal.add(new JScrollPane(txtLog), BorderLayout.CENTER);
+        return painelPrincipal;
+    }
+
+    private void gerar() {
+        try {
+            String mes = txtMesRef.getText().trim();
+            LocalDate vencimento = LocalDate.parse(txtVencimento.getText().trim(), DateTimeFormatter.ofPattern("dd/MM/yyyy"));
+
+            int criadas = facade.gerarMensalidadesEmLote(mes, vencimento);
+            txtLog.append("Competência " + mes + " | Vencimento: " + vencimento
+                + " -> " + criadas + " mensalidade(s) gerada(s) com sucesso.\n");
+        } catch (DateTimeParseException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Data de vencimento inválida. Utilize o formato DD/MM/AAAA.", "Erro de Formatação", JOptionPane.WARNING_MESSAGE);
+        } catch (RegraNegocioException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, ex.getMessage(), "Validação de Negócio", JOptionPane.WARNING_MESSAGE);
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao gerar mensalidades no PostgreSQL:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    @Override
+    public void executar() {
+        obterPainel();
+    }
+}
+10. ListarMensalidadesComando.java
+Java
+package command;
+
+import dto.MensalidadeRelatorioDTO;
+import facade.SistemaEscolarFacade;
+import view.components.ComponentesPadrao;
+
+import javax.swing.*;
+import javax.swing.table.DefaultTableModel;
+import java.awt.*;
+import java.sql.SQLException;
+
+public class ListarMensalidadesComando implements Comando {
+
+    private final SistemaEscolarFacade facade;
+    private DefaultTableModel modeloTabela;
+    private JPanel painelPrincipal;
+
+    public ListarMensalidadesComando(SistemaEscolarFacade facade) {
+        this.facade = facade;
+    }
+
+    @Override
+    public JPanel obterPainel() {
+        if (painelPrincipal != null) {
+            carregar();
+            return painelPrincipal;
+        }
+
+        painelPrincipal = new JPanel(new BorderLayout(10, 10));
+        painelPrincipal.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+        painelPrincipal.add(ComponentesPadrao.criarTitulo("10. TODAS AS MENSALIDADES LANÇADAS"), BorderLayout.NORTH);
+
+        String[] colunas = {"ID", "Matrícula", "Aluno", "Mês/Ano", "Base", "Multa", "Total", "Vencimento", "Status", "Pagto", "Forma"};
+        modeloTabela = ComponentesPadrao.criarModeloTabelaSomenteLeitura(colunas);
+        JTable tabela = ComponentesPadrao.criarTabelaPadrao(modeloTabela);
+
+        painelPrincipal.add(new JScrollPane(tabela), BorderLayout.CENTER);
+        carregar();
+        return painelPrincipal;
+    }
+
+    private void carregar() {
+        modeloTabela.setRowCount(0);
+        try {
+            for (MensalidadeRelatorioDTO m : facade.listarTodasMensalidades()) {
+                modeloTabela.addRow(new Object[]{
+                    m.id(),
+                    m.matricula(),
+                    m.nomeAluno(),
+                    m.mesReferencia(),
+                    String.format("R$ %.2f", m.valorBase()),
+                    String.format("R$ %.2f", m.valorMulta()),
+                    String.format("R$ %.2f", m.valorTotal()),
+                    m.dataVencimento(),
+                    m.status(),
+                    m.dataPagamento() != null ? m.dataPagamento() : "-",
+                    m.formaPagamento()
+                });
+            }
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao listar mensalidades no PostgreSQL:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    @Override
+    public void executar() {
+        obterPainel();
+    }
+}
+11. RegistrarPagamentoComando.java
+Java
+package command;
+
+import dto.MensalidadeRelatorioDTO;
+import exception.RecursoNaoEncontradoException;
+import exception.RegraNegocioException;
+import facade.SistemaEscolarFacade;
+import model.FormaPagamento;
+import view.components.ComponentesPadrao;
+
+import javax.swing.*;
+import javax.swing.table.DefaultTableModel;
+import java.awt.*;
+import java.math.BigDecimal;
+import java.sql.SQLException;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
+
+public class RegistrarPagamentoComando implements Comando {
+
+    private final SistemaEscolarFacade facade;
+    private DefaultTableModel modeloTabela;
+    private JTable tabela;
+    private JTextField txtIdMensalidade;
+    private JTextField txtValorPago;
+    private JTextField txtDataPagamento;
+    private JComboBox<FormaPagamento> cbFormaPagamento;
+    private JPanel painelPrincipal;
+
+    public RegistrarPagamentoComando(SistemaEscolarFacade facade) {
+        this.facade = facade;
+    }
+
+    @Override
+    public JPanel obterPainel() {
+        if (painelPrincipal != null) {
+            carregarAbertas();
+            return painelPrincipal;
+        }
+
+        painelPrincipal = new JPanel(new BorderLayout(10, 10));
+        painelPrincipal.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+
+        JPanel formBaixa = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 10));
+        formBaixa.setBorder(BorderFactory.createTitledBorder("11. REGISTRAR PAGAMENTO MENSALIDADE (Selecione na tabela abaixo)"));
+
+        txtIdMensalidade = ComponentesPadrao.criarCampoTexto(6);
+        txtValorPago = ComponentesPadrao.criarCampoTexto(9);
+        txtDataPagamento = ComponentesPadrao.criarCampoTexto(10);
+        txtDataPagamento.setText(LocalDate.now().toString());
+        cbFormaPagamento = ComponentesPadrao.criarComboBox(FormaPagamento.values());
+
+        JButton btnPagar = ComponentesPadrao.criarBotaoAcao("Confirmar Pagamento", ComponentesPadrao.COR_SUCESSO);
+        btnPagar.addActionListener(e -> confirmarPagamento());
+
+        formBaixa.add(ComponentesPadrao.criarRotulo("ID Mensalidade:"));
+        formBaixa.add(txtIdMensalidade);
+        formBaixa.add(ComponentesPadrao.criarRotulo("Valor Pago (R$):"));
+        formBaixa.add(txtValorPago);
+        formBaixa.add(ComponentesPadrao.criarRotulo("Data Pagto:"));
+        formBaixa.add(txtDataPagamento);
+        formBaixa.add(ComponentesPadrao.criarRotulo("Forma:"));
+        formBaixa.add(cbFormaPagamento);
+        formBaixa.add(btnPagar);
+
+        String[] colunas = {"ID", "Matrícula", "Aluno", "Mês/Ano", "Valor Atualizado", "Vencimento", "Status"};
+        modeloTabela = ComponentesPadrao.criarModeloTabelaSomenteLeitura(colunas);
+        tabela = ComponentesPadrao.criarTabelaPadrao(modeloTabela);
+
+        tabela.getSelectionModel().addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting()) {
+                int row = tabela.getSelectedRow();
+                if (row >= 0) {
+                    txtIdMensalidade.setText(tabela.getValueAt(row, 0).toString());
+                    String valorFormatado = tabela.getValueAt(row, 4).toString()
+                        .replace("R$", "")
+                        .replace(".", "")
+                        .replace(",", ".")
+                        .trim();
+                    txtValorPago.setText(valorFormatado);
+                }
+            }
+        });
+
+        painelPrincipal.add(formBaixa, BorderLayout.NORTH);
+        painelPrincipal.add(new JScrollPane(tabela), BorderLayout.CENTER);
+
+        carregarAbertas();
+        return painelPrincipal;
+    }
+
+    private void carregarAbertas() {
+        modeloTabela.setRowCount(0);
+        try {
+            for (MensalidadeRelatorioDTO m : facade.listarMensalidadesEmAberto()) {
+                modeloTabela.addRow(new Object[]{
+                    m.id(),
+                    m.matricula(),
+                    m.nomeAluno(),
+                    m.mesReferencia(),
+                    String.format("R$ %.2f", m.valorTotal()),
+                    m.dataVencimento(),
+                    m.status()
+                });
+            }
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao carregar pendências:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void confirmarPagamento() {
+        try {
+            if (txtIdMensalidade.getText().isBlank()) {
+                throw new RegraNegocioException("Selecione uma mensalidade na tabela ou informe o ID.");
+            }
+            int id = Integer.parseInt(txtIdMensalidade.getText().trim());
+
+            String valorStr = txtValorPago.getText().trim().replace(",", ".");
+            if (valorStr.isEmpty()) {
+                throw new RegraNegocioException("Informe o valor do pagamento.");
+            }
+            BigDecimal valorPago = new BigDecimal(valorStr);
+
+            LocalDate dataPagto = LocalDate.parse(txtDataPagamento.getText().trim());
+            FormaPagamento forma = (FormaPagamento) cbFormaPagamento.getSelectedItem();
+
+            facade.registrarBaixaPagamento(id, dataPagto, forma, valorPago);
+
+            JOptionPane.showMessageDialog(painelPrincipal, "Pagamento registrado com sucesso!", "Sucesso", JOptionPane.INFORMATION_MESSAGE);
+            txtIdMensalidade.setText("");
+            txtValorPago.setText("");
+            carregarAbertas();
+        } catch (NumberFormatException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "ID ou Valor Pago numérico inválido.", "Erro de Formatação", JOptionPane.WARNING_MESSAGE);
+        } catch (DateTimeParseException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Data de pagamento inválida. Utilize o formato AAAA-MM-DD.", "Erro de Formatação", JOptionPane.WARNING_MESSAGE);
+        } catch (RegraNegocioException | RecursoNaoEncontradoException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, ex.getMessage(), "Validação de Negócio", JOptionPane.WARNING_MESSAGE);
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao registrar pagamento no PostgreSQL:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        } catch (Exception ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro inesperado na baixa:\n" + ex.getMessage(), "Erro Crítico", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    @Override
+    public void executar() {
+        obterPainel();
+    }
+}
+12. ListarPagamentosMesComando.java
+Java
+package command;
+
+import dto.MensalidadeRelatorioDTO;
+import exception.RegraNegocioException;
+import facade.SistemaEscolarFacade;
+import view.components.ComponentesPadrao;
+
+import javax.swing.*;
+import javax.swing.table.DefaultTableModel;
+import java.awt.*;
+import java.math.BigDecimal;
+import java.sql.SQLException;
+import java.time.LocalDate;
+import java.util.List;
+
+public class ListarPagamentosMesComando implements Comando {
+
+    private final SistemaEscolarFacade facade;
+    private JComboBox<Integer> cbMes;
+    private JTextField txtAno;
+    private DefaultTableModel modeloTabela;
+    private JLabel lblTotalRecebido;
+    private JPanel painelPrincipal;
+
+    public ListarPagamentosMesComando(SistemaEscolarFacade facade) {
+        this.facade = facade;
+    }
+
+    @Override
+    public JPanel obterPainel() {
+        if (painelPrincipal != null) {
+            consultar();
+            return painelPrincipal;
+        }
+
+        painelPrincipal = new JPanel(new BorderLayout(10, 10));
+        painelPrincipal.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+
+        JPanel topo = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 10));
+        topo.setBorder(BorderFactory.createTitledBorder("12. PAGAMENTOS RECEBIDOS NO MÊS / FLUXO DE CAIXA"));
+
+        cbMes = ComponentesPadrao.criarComboBox(new Integer[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12});
+        cbMes.setSelectedItem(LocalDate.now().getMonthValue());
+        txtAno = ComponentesPadrao.criarCampoTexto(6);
+        txtAno.setText(String.valueOf(LocalDate.now().getYear()));
+
+        JButton btnFiltrar = ComponentesPadrao.criarBotaoAcao("Filtrar Recebimentos", ComponentesPadrao.COR_PRIMARIA);
+        btnFiltrar.addActionListener(e -> consultar());
+
+        lblTotalRecebido = ComponentesPadrao.criarTitulo("Total Recebido: R$ 0,00");
+
+        topo.add(ComponentesPadrao.criarRotulo("Mês:"));
+        topo.add(cbMes);
+        topo.add(ComponentesPadrao.criarRotulo("Ano:"));
+        topo.add(txtAno);
+        topo.add(btnFiltrar);
+        topo.add(lblTotalRecebido);
+
+        String[] colunas = {"ID", "Matrícula", "Aluno", "Competência", "Valor Pago", "Data Pagto", "Forma"};
+        modeloTabela = ComponentesPadrao.criarModeloTabelaSomenteLeitura(colunas);
+        JTable tabela = ComponentesPadrao.criarTabelaPadrao(modeloTabela);
+
+        painelPrincipal.add(topo, BorderLayout.NORTH);
+        painelPrincipal.add(new JScrollPane(tabela), BorderLayout.CENTER);
+        consultar();
+        return painelPrincipal;
+    }
+
+    private void consultar() {
+        modeloTabela.setRowCount(0);
+        try {
+            int mes = (Integer) cbMes.getSelectedItem();
+            int ano = Integer.parseInt(txtAno.getText().trim());
+
+            List<MensalidadeRelatorioDTO> lista = facade.listarPagamentosDoMes(mes, ano);
+            BigDecimal soma = BigDecimal.ZERO;
+
+            for (MensalidadeRelatorioDTO m : lista) {
+                soma = soma.add(m.valorTotal());
+                modeloTabela.addRow(new Object[]{
+                    m.id(), m.matricula(), m.nomeAluno(), m.mesReferencia(),
+                    String.format("R$ %.2f", m.valorTotal()), m.dataPagamento(), m.formaPagamento()
+                });
+            }
+            lblTotalRecebido.setText(String.format("Total Recebido: R$ %.2f", soma));
+        } catch (NumberFormatException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "O ano informado deve ser um número inteiro válido.", "Erro de Formatação", JOptionPane.WARNING_MESSAGE);
+        } catch (RegraNegocioException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, ex.getMessage(), "Validação de Negócio", JOptionPane.WARNING_MESSAGE);
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao consultar recebimentos no PostgreSQL:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    @Override
+    public void executar() {
+        obterPainel();
+    }
+}
+13. ListarInadimplentesComando.java
+Java
+package command;
+
+import dto.AlunoResumoDTO;
+import facade.SistemaEscolarFacade;
+import view.components.ComponentesPadrao;
+
+import javax.swing.*;
+import javax.swing.table.DefaultTableModel;
+import java.awt.*;
+import java.sql.SQLException;
+
+public class ListarInadimplentesComando implements Comando {
+
+    private final SistemaEscolarFacade facade;
+    private DefaultTableModel modeloTabela;
+    private JPanel painelPrincipal;
+
+    public ListarInadimplentesComando(SistemaEscolarFacade facade) {
+        this.facade = facade;
+    }
+
+    @Override
+    public JPanel obterPainel() {
+        if (painelPrincipal != null) {
+            carregar();
+            return painelPrincipal;
+        }
+
+        painelPrincipal = new JPanel(new BorderLayout(10, 10));
+        painelPrincipal.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+        painelPrincipal.add(ComponentesPadrao.criarTitulo("13. ALUNOS INADIMPLENTES (MENSALIDADES ATRASADAS)"), BorderLayout.NORTH);
+
+        String[] colunas = {"Matrícula", "Nome do Aluno", "Turma", "Responsável Financeiro", "Curso Extra"};
+        modeloTabela = ComponentesPadrao.criarModeloTabelaSomenteLeitura(colunas);
+        JTable tabela = ComponentesPadrao.criarTabelaPadrao(modeloTabela);
+
+        painelPrincipal.add(new JScrollPane(tabela), BorderLayout.CENTER);
+        carregar();
+        return painelPrincipal;
+    }
+
+    private void carregar() {
+        modeloTabela.setRowCount(0);
+        try {
+            for (AlunoResumoDTO a : facade.listarAlunosInadimplentes()) {
+                modeloTabela.addRow(new Object[]{
+                    a.matricula(), a.nome(), a.turmaDescricao(), a.nomeResponsavel(), a.cursoExtracurricular()
+                });
+            }
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao listar inadimplentes no PostgreSQL:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    @Override
+    public void executar() {
+        obterPainel();
+    }
+}
+14. ListarMensalidadesVencidasComando.java
+Java
+package command;
+
+import dto.MensalidadeRelatorioDTO;
+import facade.SistemaEscolarFacade;
+import view.components.ComponentesPadrao;
+
+import javax.swing.*;
+import javax.swing.table.DefaultTableModel;
+import java.awt.*;
+import java.sql.SQLException;
+
+public class ListarMensalidadesVencidasComando implements Comando {
+
+    private final SistemaEscolarFacade facade;
+    private DefaultTableModel modeloTabela;
+    private JPanel painelPrincipal;
+
+    public ListarMensalidadesVencidasComando(SistemaEscolarFacade facade) {
+        this.facade = facade;
+    }
+
+    @Override
+    public JPanel obterPainel() {
+        if (painelPrincipal != null) {
+            carregar();
+            return painelPrincipal;
+        }
+
+        painelPrincipal = new JPanel(new BorderLayout(10, 10));
+        painelPrincipal.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+        painelPrincipal.add(ComponentesPadrao.criarTitulo("14. MENSALIDADES VENCIDAS E NÃO PAGAS (COM MULTA DE 2%)"), BorderLayout.NORTH);
+
+        String[] colunas = {"ID", "Matrícula", "Aluno", "Mês/Ano", "Base", "Multa (2%)", "Total Atualizado", "Vencimento"};
+        modeloTabela = ComponentesPadrao.criarModeloTabelaSomenteLeitura(colunas);
+        JTable tabela = ComponentesPadrao.criarTabelaPadrao(modeloTabela);
+
+        painelPrincipal.add(new JScrollPane(tabela), BorderLayout.CENTER);
+        carregar();
+        return painelPrincipal;
+    }
+
+    private void carregar() {
+        modeloTabela.setRowCount(0);
+        try {
+            for (MensalidadeRelatorioDTO m : facade.listarMensalidadesVencidas()) {
+                modeloTabela.addRow(new Object[]{
+                    m.id(), m.matricula(), m.nomeAluno(), m.mesReferencia(),
+                    String.format("R$ %.2f", m.valorBase()),
+                    String.format("R$ %.2f", m.valorMulta()),
+                    String.format("R$ %.2f", m.valorTotal()),
+                    m.dataVencimento()
+                });
+            }
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(painelPrincipal, "Erro ao listar vencidas no PostgreSQL:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    @Override
+    public void executar() {
+        obterPainel();
+    }
+}
+15. RelatorioTerminalComando.java
+Java
+package command;
+
+import facade.SistemaEscolarFacade;
+import view.components.ComponentesPadrao;
+
+import javax.swing.*;
+import java.awt.*;
+import java.io.File;
+import java.io.IOException;
+import java.sql.SQLException;
+
+public class RelatorioTerminalComando implements Comando {
+
+    private final SistemaEscolarFacade facade;
+    private JTextArea txtRelatorio;
+    private JPanel painelPrincipal;
+
+    public RelatorioTerminalComando(SistemaEscolarFacade facade) {
+        this.facade = facade;
+    }
+
+    @Override
+    public JPanel obterPainel() {
+        if (painelPrincipal != null) {
+            gerarRelatorio();
+            return painelPrincipal;
+        }
+
+        painelPrincipal = new JPanel(new BorderLayout(10, 10));
+        painelPrincipal.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+
+        JPanel topo = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 10));
+        topo.add(ComponentesPadrao.criarTitulo("15. RELATÓRIO CONSOLIDADO & EXPORTAÇÃO TXT"));
+
+        JButton btnExportar = ComponentesPadrao.criarBotaoAcao("Exportar Arquivo (.txt)", ComponentesPadrao.COR_PRIMARIA);
+        btnExportar.addActionListener(e -> exportarArquivo());
+        topo.add(btnExportar);
+
+        txtRelatorio = new JTextArea(22, 70);
+        txtRelatorio.setFont(new Font("Monospaced", Font.PLAIN, 13));
+        txtRelatorio.setEditable(false);
+
+        painelPrincipal.add(topo, BorderLayout.NORTH);
+        painelPrincipal.add(new JScrollPane(txtRelatorio), BorderLayout.CENTER);
+
+        gerarRelatorio();
+        return painelPrincipal;
+    }
+
+    private void gerarRelatorio() {
+        try {
+            String conteudo = facade.gerarTextoRelatorioConsolidado();
+            txtRelatorio.setText(conteudo);
+            System.out.println(conteudo);
+        } catch (SQLException ex) {
+            txtRelatorio.setText("Erro ao gerar relatório no banco de dados: " + ex.getMessage());
+        }
+    }
+
+    private void exportarArquivo() {
+        JFileChooser chooser = new JFileChooser();
+        chooser.setSelectedFile(new File("Relatorio_Sistema_Escolar.txt"));
+        if (chooser.showSaveDialog(painelPrincipal) == JFileChooser.APPROVE_OPTION) {
+            try {
+                facade.exportarRelatorioParaTxt(chooser.getSelectedFile().getAbsolutePath());
+                JOptionPane.showMessageDialog(painelPrincipal, "Relatório exportado com sucesso!", "Sucesso", JOptionPane.INFORMATION_MESSAGE);
+            } catch (IOException ex) {
+                JOptionPane.showMessageDialog(painelPrincipal, "Erro de escrita em disco ao salvar o arquivo:\n" + ex.getMessage(), "Erro de Arquivo", JOptionPane.ERROR_MESSAGE);
+            } catch (SQLException ex) {
+                JOptionPane.showMessageDialog(painelPrincipal, "Erro ao consultar dados no PostgreSQL para exportação:\n" + ex.getMessage(), "Erro de Banco de Dados", JOptionPane.ERROR_MESSAGE);
+            }
+        }
+    }
+
+    @Override
+    public void executar() {
+        obterPainel();
+    }
+}
