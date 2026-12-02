@@ -108,11 +108,11 @@ O sistema pode:
 
    	Padrões de Projeto e Arquitetura Limpa: Uso coordenado de 
    	-Factory Method (ConnectionFactory), 
-	- Buikder (Mensalidades),
+	-Builder (Mensalidades),
    	-Facade (SistemaEscolarFacade),
    	-Command (Comando e ChamarComando, além de todos as classes operacioanis), 
    	-Template Method (PainelBaseFormulario) 
-   	-Exceções semânticas (RegraNegocioException, RecursoNaoEncontradoException e ValidadorUtolException).   
+   	-Exceções semânticas (RegraNegocioException, RecursoNaoEncontradoException e ValidadorUtilException).   
 
 
 -------------------------------------------------------------------------------------
@@ -174,7 +174,7 @@ SistemaMensalidadeV10.II
 │   │     ├── InterfaceVisual.java			(Janela de apresentação)
 │   │     ├── PainelBaseFormulario.java
 │   │     ├── PainelCadastroTurma.java
-│   │     └── SwingComponentFactory.java    
+│   │     └── ComponentesPadrao.java    
 │   │     
 └── 
 
@@ -281,3 +281,5 @@ Banco de dados PostgreSQL (sistema_escolar) com os 'códigos SQL', das criaçõe
 	20260008  'Ana Almeida'		 '101'  3	 'Informática Intemediária' 
 	20260009  'José Carvalho'	 '101'  2	 'Nenhuma' 
 	20260010  'Antônio Vargas'	 '201'  1	 'Informática Avançada' 
+
+
