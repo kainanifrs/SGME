@@ -2,7 +2,7 @@
 -------------------------------------------------------------------------------------
 ## 📝 Título e Descrição do Enunciado.
 🏢 Título
-Sistema de Gerenciamento de Mensalidades Escolares
+Sistema de Gerenciamento de Mensalidades Escolares(SGME)
 
 
 ## 📁 Enunciado do Projeto
